@@ -3,12 +3,33 @@ from promise import Promise, is_thenable
 
 from strawberry.types import Info
 from social_django.utils import load_backend, load_strategy
-from social_core.exceptions import MissingBackend
 from gqlauth.core.constants import Messages as GQLMessages
 
 from .types import SocialAuthInput
 from .constants import Messages
 
+# social-auth-core < 5 raised MissingBackend; >= 5 raises
+# AuthConfigurationError(code="backend_missing") instead. Import whichever
+# exists so the package works on both.
+try:  # pragma: no cover - version dependent
+    from social_core.exceptions import MissingBackend
+except ImportError:  # pragma: no cover
+    MissingBackend = None
+
+try:  # pragma: no cover - version dependent
+    from social_core.exceptions import AuthConfigurationError
+except ImportError:  # pragma: no cover
+    AuthConfigurationError = None
+
+
+def _is_backend_missing(error):
+    if MissingBackend is not None and isinstance(error, MissingBackend):
+        return True
+    return (
+        AuthConfigurationError is not None
+        and isinstance(error, AuthConfigurationError)
+        and getattr(error, 'code', None) == 'backend_missing'
+    )
 
 def psa(f):
     @wraps(f)
@@ -25,12 +46,12 @@ def psa(f):
             user_model = strategy.storage.user.user_model()
 
             if not isinstance(user, user_model):
-                raise f(cls, info, input_, None, Messages.user_instance_error(user), **kwargs)
+                return f(cls, info, input_, None, Messages.user_instance_error(user), **kwargs)
 
             return f(cls, info, input_, user, None, **kwargs)
-        except MissingBackend:
-            return f(cls, info, input_, None, Messages.NO_PROVIDER, **kwargs)
         except Exception as e:
+            if _is_backend_missing(e):
+                return f(cls, info, input_, None, Messages.NO_PROVIDER, **kwargs)
             return f(cls, info, input_, None, Messages.exception(e), **kwargs)
     return wrapper
 
